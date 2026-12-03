@@ -209,6 +209,7 @@ function menuTemplate() {
       { label: "Every key and click", type: "radio", checked: cfg.mode === "all", click: () => setMode("all") },
     ] },
     { label: "Keep on top", type: "checkbox", checked: !!cfg.pinned, click: () => setPinned(!cfg.pinned) },
+    { ...mk("Bring overlay back", IS_MAC ? "Cmd+Alt+B" : "Ctrl+Alt+B"), click: () => bringBack(true) },
     { ...mk(cfg.visible ? "Hide overlay" : "Show overlay", IS_MAC ? "Cmd+Alt+K" : "Ctrl+Alt+K"), click: toggleVisible },
     { ...mk("Next shortcut set", IS_MAC ? "Cmd+Alt+N" : "Ctrl+Alt+N"), click: nextSet },
     { type: "separator" },
@@ -227,6 +228,33 @@ function setActive(id) { if (cfg.sets.find(s => s.id === id)) { cfg.activeSet = 
 function nextSet() { const i = cfg.sets.findIndex(s => s.id === cfg.activeSet); setActive(cfg.sets[(i + 1) % cfg.sets.length].id); }
 function setMode(m) { cfg.mode = m; saveCfg(); pushState(); }
 function setPinned(on) { cfg.pinned = !!on; if (overlay) { overlay.setAlwaysOnTop(cfg.pinned, "screen-saver"); } saveCfg(); pushState(); }
+// Windows lets other "always on top" windows (full-screen apps, video calls, the taskbar…) slip above ours,
+// so keep re-asserting it. moveTop() doesn't take focus away from the app you're using.
+function raiseOverlay() {
+  if (!overlay || overlay.isDestroyed() || !cfg.visible) return;
+  try {
+    if (!overlay.isVisible()) overlay.showInactive();
+    if (cfg.pinned) { overlay.setAlwaysOnTop(true, "screen-saver"); overlay.moveTop(); }
+  } catch {}
+}
+setInterval(() => { if (!dragWin) raiseOverlay(); }, 1500);
+// If the overlay ended up off every screen (e.g. the projector was unplugged), put it back on the main screen.
+function overlayOnScreen() {
+  if (!overlay) return true;
+  const b = overlay.getBounds();
+  return screen.getAllDisplays().some(d => b.x < d.bounds.x + d.bounds.width - 60 && b.x + 120 > d.bounds.x && b.y < d.bounds.y + d.bounds.height - 40 && b.y + 40 > d.bounds.y);
+}
+function bringBack(force) {
+  if (!overlay) return;
+  if (force || !overlayOnScreen()) {
+    const wa = screen.getPrimaryDisplay().workArea, b = overlay.getBounds();
+    overlay.setBounds({ x: wa.x + 24, y: wa.y + wa.height - b.height - 24, width: b.width, height: b.height });
+    cfg.pos = { x: wa.x + 24, y: wa.y + wa.height - b.height - 24 }; saveCfg();
+  }
+  if (!cfg.visible) { cfg.visible = true; saveCfg(); pushState(); }
+  raiseOverlay();
+  if (force) flash(activeSet().name);
+}
 function toggleVisible() { cfg.visible = !cfg.visible; if (overlay) cfg.visible ? overlay.showInactive() : overlay.hide(); saveCfg(); pushState(); }
 function flash(text) { if (overlay) overlay.webContents.send("flash", text); }
 
@@ -275,6 +303,7 @@ app.whenReady().then(() => {
   loadCfg();
   if (IS_MAC && app.dock) app.dock.hide();   // lives in the menu bar; keeps the overlay above full-screen apps
   createOverlay();
+  for (const ev of ["display-removed", "display-metrics-changed", "display-added"]) screen.on(ev, () => setTimeout(() => bringBack(false), 500));
   try {
     const img = nativeImage.createFromPath(path.join(__dirname, IS_MAC ? "trayTemplate.png" : "icon.png")).resize({ width: 16, height: 16 });
     if (IS_MAC) img.setTemplateImage(true);
@@ -284,6 +313,7 @@ app.whenReady().then(() => {
   buildTray();
   globalShortcut.register(IS_MAC ? "Command+Alt+K" : "Control+Alt+K", toggleVisible);
   globalShortcut.register(IS_MAC ? "Command+Alt+N" : "Control+Alt+N", nextSet);
+  globalShortcut.register(IS_MAC ? "Command+Alt+B" : "Control+Alt+B", () => bringBack(true));
   startHook();
   if (!hookOk || !process.argv.includes("--startup")) { if (!hookOk || !fs.existsSync(CFG_FILE())) openSettings(); }
   saveCfg();

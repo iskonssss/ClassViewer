@@ -135,7 +135,7 @@ function paintOpts(){
   const he = $("hookErr");
   he.hidden = !(st && !st.hookOk && !(st.isMac && !st.trusted) && st.hookErr && st.hookErr !== "permission");
   if (!he.hidden) he.textContent = "Couldn't start reading the keyboard and mouse: " + st.hookErr;
-  $("hk").textContent = (st && st.isMac ? "⌘⌥K" : "Ctrl+Alt+K") + " hide/show · " + (st && st.isMac ? "⌘⌥N" : "Ctrl+Alt+N") + " next set";
+  $("hk").textContent = (st && st.isMac ? "⌘⌥K" : "Ctrl+Alt+K") + " hide/show · " + (st && st.isMac ? "⌘⌥N" : "Ctrl+Alt+N") + " next set · " + (st && st.isMac ? "⌘⌥B" : "Ctrl+Alt+B") + " bring overlay back";
 }
 function paintSets(){
   const box = $("sets"); box.innerHTML = "";
