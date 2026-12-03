@@ -776,7 +776,7 @@ function startTrainer(MONITOR){
     } else go();
   }
   setInterval(selfCheck, 20000);
-  const LATEST_HELPER = "0.2.0";      // keep in step with helper/package.json
+  const LATEST_HELPER = "0.2.2";      // keep in step with helper/package.json
   const shownExits = new Set();
   function verGte(v, min){ const a=String(v||"0").split(".").map(Number), b=min.split(".").map(Number); for (let i=0;i<3;i++){ if((a[i]||0)>(b[i]||0)) return true; if((a[i]||0)<(b[i]||0)) return false; } return true; }
 
@@ -809,7 +809,7 @@ function startTrainer(MONITOR){
     clearTimeout(rosterT);
     rosterT = setTimeout(() => {
       const msg = { type:"roster", seatEdit: 1, seat: { mode:seat.mode, rows:seat.rows, cols:seat.cols, frontTop:seat.frontTop, place:seat.place }, eyes: eyes.on,
-        learners: [...learners].map(([id,L]) => ({ id, name:L.name||"Learner", stuck:!!L.stuck, stuckAt:L.stuckAt||null, online:!!L.online, client:L.client, canControl:!!L.canControl, sharing:L.sharing!==false, ctl:L.ctl, canMonitor:!!L.canMonitor })) };
+        learners: [...learners].map(([id,L]) => ({ id, name:L.name||"Learner", seatKey:L.seatKey||"", stuck:!!L.stuck, stuckAt:L.stuckAt||null, online:!!L.online, client:L.client, canControl:!!L.canControl, sharing:L.sharing!==false, ctl:L.ctl, canMonitor:!!L.canMonitor })) };
       for (const c of monitors.values()) { try { if (c.open) c.send(msg); } catch {} }
     }, now ? 0 : 250);
   }
@@ -915,7 +915,7 @@ function startTrainer(MONITOR){
       seen.add(r.id);
       const L = learners.get(r.id) || {};
       if (!L.seenAt) L.seenAt = Date.now();
-      Object.assign(L, { name:r.name, stuck:r.stuck, stuckAt:r.stuckAt, online:r.online, client:r.client, canControl:r.canControl, sharing:r.sharing, ctl:r.ctl, canMonitor:r.canMonitor });
+      Object.assign(L, { name:r.name, seatKey:r.seatKey||"", stuck:r.stuck, stuckAt:r.stuckAt, online:r.online, client:r.client, canControl:r.canControl, sharing:r.sharing, ctl:r.ctl, canMonitor:r.canMonitor });
       learners.set(r.id, L);
     }
     for (const [id, L] of learners) if (!seen.has(id)) { try { L.call && L.call.close(); } catch {} learners.delete(id); }
@@ -1000,7 +1000,7 @@ function startTrainer(MONITOR){
         MONITOR && !monLinked() ? "Waiting for the trainer's laptop…" :
         MONITOR && !L.canMonitor && L.seenAt && Date.now() - L.seenAt > 10000 ? (L.client==="helper" ? "Not showing here yet. Ask the learner to update the Helper." : "Not showing here yet. Ask the learner to refresh ClassView.") :
         MONITOR && L.seenAt && Date.now() - L.seenAt > 15000 ? "Can't reach this laptop. Is this screen on the same wifi?" : "Connecting screen…"));
-      setText(el.querySelector(".name"), L.name || "Learner");
+      setText(el.querySelector(".name"), showName(L));
       el.querySelector(".pill.stuck").hidden = !(L.stuck && L.online);
       el.querySelector(".pill.off").hidden = L.online;
       el.querySelector(".rmbtn").hidden = !!L.online;
@@ -1030,7 +1030,10 @@ function startTrainer(MONITOR){
   delete seat.flip;
   if (!seat.place || typeof seat.place !== "object") seat.place = {};
   function saveSeat(){ if (!MONITOR) store.set("cv-seating", JSON.stringify(seat)); sendRoster(); }
-  const nk = L => (L && L.name || "").trim().toLowerCase();
+  // seat key: the name, plus "#2", "#3"… when two learners share a name (two Sophias get separate seats)
+  const nk = L => (L && L.seatKey) || (L && L.name || "").trim().toLowerCase();
+  const dupNo = L => { const m = /#(\d+)$/.exec((L && L.seatKey) || ""); return m ? Number(m[1]) : 1; };
+  const showName = L => (L.name || "Learner") + (dupNo(L) > 1 ? " (" + dupNo(L) + ")" : "");
   function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function clearOver(){ document.querySelectorAll(".over").forEach(x => x.classList.remove("over")); }
 
@@ -1108,7 +1111,7 @@ function startTrainer(MONITOR){
     drag.started = true; dragId = drag.id;
     drag.el.classList.add("dragging");
     const L = learners.get(drag.id);
-    drag.ghost = el("div", "dragghost", (L && L.name) || "Learner");
+    drag.ghost = el("div", "dragghost", L ? showName(L) : "Learner");
     drag.ghost.style.left = drag.x + "px"; drag.ghost.style.top = drag.y + "px";
     document.body.appendChild(drag.ghost);
     try { navigator.vibrate && navigator.vibrate(15); } catch {}
@@ -1202,7 +1205,7 @@ function startTrainer(MONITOR){
   }
   function fillFocus(){
     const L = learners.get(focusId); if (!L) return closeFocus();
-    $("oName").textContent = L.name || "Learner";
+    $("oName").textContent = showName(L);
     $("oStuck").hidden = !L.stuck;
     $("oKind").textContent = L.client==="helper" ? "Helper app" + (L.os ? " · " + (L.os==="darwin" ? "Mac" : L.os==="win32" ? "Windows" : L.os) : "") : "Browser · view only";
     $("oHelped").disabled = !L.stuck;
@@ -1379,9 +1382,23 @@ function startTrainer(MONITOR){
   function dropTwins(id){
     if (MONITOR) return;
     const L = learners.get(id), k = L && nameKey(L.name);
-    if (!k || k === "learner") return;
-    // same name and either offline or silent for 8 s+ (a Helper that crashed and came back): replace it
-    for (const [oid, O] of [...learners]) if (oid !== id && nameKey(O.name) === k && (!O.online || Date.now() - (O.lastSeen || 0) > 8000)) dropLearner(oid);
+    if (!k) return;
+    let inherit = null;
+    // same name and either offline or silent for 8 s+ (a Helper that crashed and came back): replace it,
+    // and take over its seat if this learner arrived after the old one went quiet
+    if (k !== "learner") for (const [oid, O] of [...learners]) if (oid !== id && nameKey(O.name) === k && (!O.online || Date.now() - (O.lastSeen || 0) > 8000)) {
+      if (O.seatKey && (L.joinedAt || 0) >= (O.lastSeen || 0) - 3000) inherit = O.seatKey;
+      dropLearner(oid);
+    }
+    assignSeatKey(L, k, inherit);
+  }
+  function assignSeatKey(L, base, prefer){
+    const taken = new Set([...learners.values()].filter(O => O !== L && nameKey(O.name) === base).map(O => O.seatKey || base));
+    if (prefer && prefer.split("#")[0] === base && !taken.has(prefer)) { L.seatKey = prefer; return; }
+    if (L.seatKey && L.seatKey.split("#")[0] === base && !taken.has(L.seatKey)) return;   // keep what it has
+    let n = 1, key = base;
+    while (taken.has(key)) key = base + "#" + (++n);
+    L.seatKey = key;
   }
   function setEyesAll(on){
     eyes = { on, text: $("tEyesMsg").value.trim() };

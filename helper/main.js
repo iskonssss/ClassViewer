@@ -8,6 +8,9 @@ const fs = require("fs");
 
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
+// On Windows, Chromium can decide a window is "hidden behind something" and stop drawing it, which shows up as a
+// plain black window (seen with the Eyes on me cover). Turn that guess off; our windows are few and small.
+if (IS_WIN) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 
 let robot = null, robotErr = null;
 try {
@@ -294,15 +297,35 @@ function eyesBuild() {
     });
     w.setAlwaysOnTop(true, "screen-saver");
     if (IS_MAC) w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    w.loadFile(path.join(__dirname, "eyes.html"), { query: { text: eyesText } });
+    const load = () => { try { w.loadFile(path.join(__dirname, "eyes.html"), { query: { text: eyesText } }); } catch {} };
+    load();
+    w.webContents.on("did-fail-load", () => setTimeout(() => { if (!w.isDestroyed()) load(); }, 300));
+    w.webContents.on("render-process-gone", () => setTimeout(() => { if (!w.isDestroyed()) load(); }, 300));
+    // 1px taller than the screen: an exactly screen-sized topmost window can be treated by Windows as "full-screen"
+    // and drawn black on some graphics drivers
+    const box = { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height + 1 };
     let done = false;
-    const showIt = () => { if (done || w.isDestroyed()) return; done = true; w.setBounds(d.bounds); w.show(); w.moveTop(); w.focus(); res(); };
+    const showIt = () => {
+      if (done || w.isDestroyed()) return; done = true;
+      w.setBounds(box); w.show(); w.moveTop(); w.focus(); res();
+      for (const t of [150, 600, 1500]) setTimeout(() => { try { if (!w.isDestroyed()) w.webContents.invalidate(); } catch {} }, t);
+      setTimeout(() => eyesCheckDrawn(w), 2000);
+    };
     w.once("ready-to-show", showIt);
     setTimeout(showIt, 2000);   // don't wait forever for the first paint: show it anyway
     w.on("minimize", () => { try { w.restore(); } catch {} });
     eyesWins.push(w);
   })));
 }
+// If the cover page didn't load (black, no text), load it again.
+async function eyesCheckDrawn(w) {
+  try {
+    if (w.isDestroyed()) return;
+    const ok = await w.webContents.executeJavaScript("!!(document.getElementById('m') && document.getElementById('m').textContent)");
+    if (!ok) { log("eyes cover had no content; reloading"); w.webContents.reload(); }
+  } catch { try { if (!w.isDestroyed()) w.webContents.reload(); } catch {} }
+}
+let eyesTick = 0;
 function eyesAssert() {
   if (!eyesWins.length) return;
   if (eyesDisplays !== displaySig() || eyesWins.some(w => w.isDestroyed())) { eyesBuild(); return; }
@@ -311,6 +334,7 @@ function eyesAssert() {
     try {
       if (!w.isVisible() || w.isMinimized()) { w.restore(); w.show(); }
       w.setAlwaysOnTop(true, "screen-saver"); w.moveTop();
+      if (++eyesTick % 3 === 0) { w.webContents.invalidate(); eyesCheckDrawn(w); }   // keep it drawn
       if (w.isFocused()) anyFocused = true;
     } catch {}
   }
